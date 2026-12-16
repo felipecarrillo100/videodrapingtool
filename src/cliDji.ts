@@ -180,7 +180,13 @@ program
           ? `  UTC anchored on the median of ${tickCount} datetime(utc) transition(s) — accurate to about one sample.`
           : `  UTC anchored on row zero's datetime(utc) alone (no transition in this log) — accurate only to the second.`,
       );
-      console.log(`  videoStartUtc: ${videoStartUtc}${opts.videoStart ? " (from --video-start)" : " (first sample)"}`);
+      console.log(`  videoStartUtc: ${videoStartUtc}${opts.videoStart ? " (from --video-start)" : " (assumed: first sample)"}`);
+      if (!opts.videoStart) {
+        console.log(
+          "  Warning: videoStartUtc is an assumption, not a measurement — nothing in a flight log says where the video starts on its " +
+            "clock. It decides how this video lines up with others on a shared map clock; pass --video-start <iso> if you know it.",
+        );
+      }
       try {
         const size = statSync(join(outputDir, opts.video)).size;
         console.log(`  ${opts.video}: ${(size / 1024 / 1024).toFixed(1)} MB (left untouched)`);

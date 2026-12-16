@@ -36,6 +36,8 @@ Options:
   --crf <n>               ffmpeg -crf for the re-encode — lower = higher quality, larger file (default: "28")
   --preset <name>         ffmpeg -preset for the re-encode — slower = smaller file at the same -crf (default: "slow")
   --fps <n>               frame rate for the re-encode (default: "30")
+  --keyint <seconds>      maximum seconds between keyframes — shorter makes seeking faster, at a cost in file
+                          size: about +2-5% at 4s, +5-13% at 2s, +14-29% at 1s (default: "4")
   --smooth-angles <ms>    smooths yaw/pitch to remove sensor-update artifacts ("beating") — raise if
                           beating persists, set to 0 to disable (default: "120")
   --no-collapse-held-position   keep one row per decoded packet even when position hasn't changed
@@ -97,6 +99,25 @@ doesn't benefit from 60fps at all — dropping to 30fps plus a more aggressive `
 are the defaults; raise quality back up via these flags if a specific dataset needs it.
 
 Run `npx tsx src/cli.ts --help` for the full list, always up to date with what the CLI actually accepts.
+
+**On making the video streamable**: the mp4 is written so a browser can play and seek it over plain HTTP
+without downloading it all — `-movflags +faststart` puts the index at the front (no size cost) and `--keyint`
+caps the distance between keyframes (a seek decodes from the keyframe before its target). H.264 High,
+`yuv420p`, no audio. Measured on a 2-hour, 789 MB file: opening read 0.4% of it, and ten random seeks across
+the whole video read about 1.5%. Details and numbers: [docs/video-streaming.md](docs/video-streaming.md).
+
+**Warnings the tool prints** (the output files are never changed by them):
+- `videoStartUtc is an assumption` — whenever `--video-start` is not given (both tools). It matters when
+  several videos play together on a shared map clock.
+- `video is X s but telemetry spans Y s` — when the re-encoded video and the telemetry differ by more than 2 s
+  (STANAG tool; skipped if `ffprobe` is not available).
+
+### Hosting the output
+
+The video must be served by something that supports HTTP **range requests** (`Accept-Ranges: bytes`,
+`206 Partial Content`) — a plain static file server, nginx or object storage does. Without it the browser
+downloads the whole file and seeking stalls. Serve it from the same origin as the viewer, or with CORS headers.
+See [docs/video-streaming.md](docs/video-streaming.md).
 
 ### Example
 
@@ -179,9 +200,8 @@ timestamp, tracks reality far better than interpolating the stored angle directl
 
 ## What this tool deliberately does NOT do
 
-- **Load anything into an app.** The output `video.json`'s `"variant": "stanag-4609"` isn't consumable by any
-  app yet — that needs a matching decoder on the consuming side, which is separate, later work. This tool
-  only has to produce the right *shape*.
+- **Load anything into an app.** It only writes the bundle (`video.mp4`, `telemetry.csv`, `video.json`); the
+  viewer (MapEvolution) reads it from there. See [docs/overview.md](docs/overview.md) for how the two fit.
 - **Full rotation-matrix angle composition.** See the `yaw`/`pitch`/`roll` schema note above.
 - **Handle any KLV standard other than ST 0601.** `@vidterra/misb.js` also supports ST 0902/0806/0904;
   this tool only asks it to decode ST 0601, the one that actually carries position/orientation/FOV.
