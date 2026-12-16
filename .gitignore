@@ -9,3 +9,5 @@ samples/
 
 /.vscode/
 /.idea/
+# Throwaway spike scripts
+spikes/
