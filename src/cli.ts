@@ -3,7 +3,7 @@ import { Command } from "commander";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { requireFfmpeg } from "./ffmpegBinary.js";
+import { probeDurationSeconds, requireFfmpeg } from "./ffmpegBinary.js";
 import { extractKlvTrack, assertNonEmpty } from "./extractKlv.js";
 import { decodeSt0601Packets } from "./klv.js";
 import { buildTelemetryRows, collapseHeldPosition, findAllEmptyColumns, smoothAngles } from "./telemetry.js";
@@ -14,6 +14,8 @@ import { writeManifest } from "./manifest.js";
 const VIDEO_FILENAME = "video.mp4";
 const TELEMETRY_FILENAME = "telemetry.csv";
 const MANIFEST_FILENAME = "video.json";
+/** A video/telemetry length difference above this is worth saying out loud; below it is rounding and padding. */
+const DURATION_MISMATCH_SECONDS = 2;
 
 const program = new Command();
 
@@ -40,6 +42,11 @@ program
     "30",
   )
   .option(
+    "--keyint <seconds>",
+    "maximum seconds between keyframes — shorter makes seeking in the video faster, at a cost in file size (+2-5% at 4s, +5-13% at 2s, +14-29% at 1s)",
+    "4",
+  )
+  .option(
     "--smooth-angles <ms>",
     "smooths yaw/pitch to remove sensor-update artifacts (\"beating\") — raise if beating persists, set to 0 to disable",
     "120",
@@ -52,6 +59,7 @@ program
     "after",
     "\nExamples:\n" +
       "  $ videodrapingtool samples/day-flight.mpg -o out/day-flight\n" +
+      "  $ videodrapingtool samples/internal.ts -o out/internal --keyint 2           # faster seeking, ~5-13% larger video\n" +
       "  $ videodrapingtool samples/internal.ts -o out/internal --smooth-angles 200   # stronger smoothing if beating persists\n" +
       "  $ videodrapingtool samples/internal.ts -o out/internal --smooth-angles 0     # disable, compare against raw values\n" +
       "  $ videodrapingtool samples/internal.ts -o out/internal --no-collapse-held-position   # keep raw per-packet position rows\n\n" +
@@ -75,10 +83,16 @@ async function run(
     crf: string;
     preset: string;
     fps: string;
+    keyint: string;
     smoothAngles: string;
     collapseHeldPosition: boolean;
   },
 ): Promise<void> {
+  const keyintSeconds = Number(opts.keyint);
+  if (!Number.isFinite(keyintSeconds) || keyintSeconds <= 0) {
+    throw new Error(`--keyint must be a number of seconds greater than 0 (got "${opts.keyint}").`);
+  }
+
   const inputVideo = resolve(inputVideoArg);
   const outputDir = resolve(opts.output);
   mkdirSync(outputDir, { recursive: true });
@@ -117,11 +131,12 @@ async function run(
     console.log("Writing telemetry.csv...");
     writeTelemetryCsv(join(outputDir, TELEMETRY_FILENAME), finalRows);
 
-    console.log(`Transcoding video (crf=${opts.crf}, preset=${opts.preset}, fps=${opts.fps})...`);
+    console.log(`Transcoding video (crf=${opts.crf}, preset=${opts.preset}, fps=${opts.fps}, keyint=${keyintSeconds}s)...`);
     transcodeToOptimizedMp4(inputVideo, join(outputDir, VIDEO_FILENAME), {
       crf: Number(opts.crf),
       preset: opts.preset,
       fps: Number(opts.fps),
+      keyint: keyintSeconds,
     });
 
     console.log("Writing video.json...");
@@ -140,8 +155,25 @@ async function run(
     const spanMs = finalRows.length > 1 ? finalRows.at(-1)!.unixMs - finalRows[0]!.unixMs : 0;
     console.log(`\nDone. ${finalRows.length} telemetry samples decoded, spanning ${spanMs / 1000}s.`);
     console.log(`  ${new Date(finalRows[0]!.unixMs).toISOString()} -> ${new Date(finalRows.at(-1)!.unixMs).toISOString()}`);
-    console.log(`  videoStartUtc: ${videoStartUtc}${opts.videoStart ? " (from --video-start)" : " (first sample)"}`);
+    console.log(`  videoStartUtc: ${videoStartUtc}${opts.videoStart ? " (from --video-start)" : " (assumed: first sample)"}`);
     console.log(`  ${VIDEO_FILENAME}: ${(videoSize / 1024 / 1024).toFixed(1)} MB`);
+    if (!opts.videoStart) {
+      console.log(
+        "  Warning: videoStartUtc is an assumption, not a measurement — the KLV track carries no presentation timestamps, so " +
+          "where the video starts on the telemetry's clock cannot be read from the file. It decides how this video lines up with " +
+          "others on a shared map clock; pass --video-start <iso> if you know it.",
+      );
+    }
+    const videoSeconds = probeDurationSeconds(join(outputDir, VIDEO_FILENAME));
+    const telemetrySeconds = spanMs / 1000;
+    if (videoSeconds !== undefined && Math.abs(videoSeconds - telemetrySeconds) > DURATION_MISMATCH_SECONDS) {
+      const longer = videoSeconds > telemetrySeconds ? "video is longer" : "telemetry is longer";
+      console.log(
+        `  Warning: video is ${videoSeconds.toFixed(1)} s but telemetry spans ${telemetrySeconds.toFixed(1)} s (${longer} by ` +
+          `${Math.abs(videoSeconds - telemetrySeconds).toFixed(1)} s). A trimmed video, or a sensor clock running at a different rate than the video, ` +
+          "would look like this; check the alignment in the viewer.",
+      );
+    }
     if (skippedCount > 0) {
       console.log(`  Skipped ${skippedCount} non-positional packet(s) (no Sensor Latitude/Longitude) sharing a timestamp with a real sample.`);
     }

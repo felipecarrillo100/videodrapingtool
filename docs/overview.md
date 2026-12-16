@@ -87,8 +87,9 @@ decoded; other KLV standards in the same stream are ignored.
 6. **Collapse held positions** (on by default). Some sources update position at ~4 Hz inside a 50 Hz packet
    stream, repeating the last value in between. Repeats are dropped so a viewer interpolating between rows
    sees real update boundaries, not "frozen, then teleport".
-7. **Re-encode.** Video only (audio dropped), H.264, default `crf 28`, `preset slow`, 30 fps. The 102 MB
-   `day-flight.mpg` sample becomes ~21 MB.
+7. **Re-encode.** Video only (audio dropped), H.264 High `yuv420p`, default `crf 28`, `preset slow`, 30 fps,
+   a keyframe at least every 4 s (`--keyint`) and the index at the front of the file (`+faststart`) so a browser
+   can stream and seek it over HTTP range requests. The 102 MB `day-flight.mpg` sample becomes ~22 MB.
 8. **Write** `telemetry.csv` and `video.json`.
 
 ### 3.2 DJI pipeline
@@ -164,7 +165,7 @@ Absolute time lives per row (`unixMs`); the relationship to the video lives once
 # STANAG / MISB
 npx tsx src/cli.ts <input-video> -o <dir> \
     [--variant <name>] [--video-start <iso>] \
-    [--crf <n>] [--preset <name>] [--fps <n>] \
+    [--crf <n>] [--preset <name>] [--fps <n>] [--keyint <seconds>] \
     [--smooth-angles <ms>] [--no-collapse-held-position]
 
 # DJI
@@ -172,7 +173,7 @@ npx tsx src/cliDji.ts <flight-reader.csv> -o <dir> --video <filename> \
     [--variant <name>] [--icon-mesh <filename>] [--video-start <iso>]
 ```
 
-Defaults: `--crf 28`, `--preset slow`, `--fps 30`, `--smooth-angles 120`, collapse on. See the
+Defaults: `--crf 28`, `--preset slow`, `--fps 30`, `--keyint 4`, `--smooth-angles 120`, collapse on. See the
 [README](../README.md) for the reasoning behind each default.
 
 ## 6. How it interworks with MapEvolution
@@ -244,20 +245,20 @@ This turns the bundle's time fields from convenience into contract:
 - **`videoStartUtc` is now the sync mechanism.** Two videos stay aligned only if each manifest states the
   true world instant of its own `t=0`. An error that was a cosmetic offset for one video becomes visible
   disagreement between two. The tool's default (first telemetry sample) is only an assumption, so for
-  multi-video use **pass `--video-start` for every clip** rather than relying on it.
-- **Absolute `unixMs` makes sharing possible.** Two clips from one sortie can point at the same
-  `telemetry.csv`, each with its own `videoStartUtc`. The tool writes one bundle per run, so for this you
-  currently copy the CSV or edit the second manifest by hand.
+  multi-video use **pass `--video-start` for every clip** rather than relying on it (the tool prints a warning
+  whenever it falls back to the default).
+- **Each bundle carries its own telemetry.** A STANAG video embeds its telemetry, so every conversion yields a
+  `telemetry.csv` matched to its own `video.mp4`; nothing is shared between clips.
 - **The layer's time extent comes from the files**: telemetry span and `videoStartUtc` + video duration.
   Wrong anchors therefore also mis-place the layer on the map's time slider.
-- **Seeking gets heavier.** Fast playback and time-slider jumps produce many seeks. The mp4s this tool writes
-  have the `moov` index at the end of the file and a keyframe only every ~6.7 s (measured on
-  `out/day-flight/video.mp4`), so jumps start slowly and decode further than necessary.
-  `-movflags +faststart` and a shorter keyframe interval (`-g`) in [src/transcode.ts](../src/transcode.ts)
-  would help; neither is done yet.
-- **Format-compatible, no tool change required.** The CSV schema and manifest keys are unchanged, so existing
-  bundles work. `videoSrc: "none"` means a telemetry-only bundle (no mp4) is now a valid MapEvolution input,
-  which this tool cannot produce yet.
+- **Seeking gets heavier, so the mp4 is written to seek well.** Fast playback and time-slider jumps produce
+  many seeks. The tool now writes the `moov` index at the front of the file (`+faststart`) and a keyframe at
+  least every 4 s (`--keyint`, default 4; it was ~6.7 s before). Measured on a slow link (8 Mbit/s, 150 ms),
+  the median seek fell from 621 ms to 425 ms at a cost of +2–5% file size; 2 s gives 299 ms for +5–13%. See
+  [video-streaming.md](video-streaming.md).
+- **Format-compatible, no MapEvolution change required.** The CSV schema and manifest keys are unchanged, so
+  existing bundles work, and MapEvolution only builds a `<video>` from `videoUrl` — it does not read anything
+  inside the mp4.
 
 ## 7. Known limits
 

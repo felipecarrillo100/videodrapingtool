@@ -14,3 +14,14 @@ export function requireFfmpeg(): void {
     );
   }
 }
+
+/**
+ * A media file's duration in seconds, via `ffprobe` (which ships with ffmpeg), or `undefined` if it cannot
+ * be read. Used only for a sanity warning, so a missing ffprobe or an unreadable file must never fail a run.
+ */
+export function probeDurationSeconds(path: string): number | undefined {
+  const result = spawnSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path]);
+  if (result.error || result.status !== 0) return undefined;
+  const seconds = Number.parseFloat(result.stdout.toString().trim());
+  return Number.isFinite(seconds) ? seconds : undefined;
+}
